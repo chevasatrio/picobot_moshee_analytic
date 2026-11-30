@@ -36,13 +36,42 @@ AGE_ORDER = [
     "Dewasa Muda (20-29)",
     "Dewasa (30-39)",
     "Dewasa Akhir (40-59)",
-    "Lansia (≥60)",
+    "Lansia (\u226560)",
     "Lainnya",
 ]
 
+TAM_CONSTRUCTS = {
+    "Perceived Usefulness (Persepsi Kemanfaatan)": [
+        "bermanfaat",
+        "mempercepat",
+        "konsisten",
+        "berguna",
+    ],
+    "Perceived Ease of Use (Persepsi Kemudahan)": [
+        "mudah dioperasikan",
+        "mudah dipahami",
+        "tidak dibutuhkan usaha",
+        "sederhana",
+    ],
+    "Social Influence (Pengaruh Sosial)": [
+        "keluarga saya menyarankan",
+        "pendamping",
+        "citra",
+    ],
+    "Facilitating Conditions (Kondisi Fasilitas)": [
+        "fasilitas kesehatan",
+        "bantuan teknis",
+        "sarana yang memadai",
+    ],
+    "Behavioral Intention (Niat Penggunaan)": [
+        "bersedia menggunakan",
+        "merekomendasikan",
+        "mencari informasi",
+    ],
+}
+
 
 def find_default_csv() -> Path | None:
-    """Return the default workspace CSV path, or the first CSV in app dir."""
     preferred = APP_DIR / DEFAULT_CSV_NAME
     if preferred.is_file():
         return preferred
@@ -51,7 +80,6 @@ def find_default_csv() -> Path | None:
 
 
 def read_csv_bytes(raw_bytes: bytes) -> pd.DataFrame:
-    """Decode CSV bytes across common encodings and delimiters."""
     if not raw_bytes:
         return pd.DataFrame()
 
@@ -67,7 +95,6 @@ def read_csv_bytes(raw_bytes: bytes) -> pd.DataFrame:
         raise ValueError("Format encoding file CSV tidak dikenali.")
 
     df = pd.read_csv(io.StringIO(text))
-    # Fallback for Indonesian Excel exports that use semicolon delimiters.
     if len(df.columns) == 1 and ";" in str(df.columns[0]):
         df = pd.read_csv(io.StringIO(text), sep=";")
     return df
@@ -75,14 +102,12 @@ def read_csv_bytes(raw_bytes: bytes) -> pd.DataFrame:
 
 @st.cache_data
 def load_csv_from_path(file_path: str, mtime: float) -> pd.DataFrame:
-    """Load and cache workspace CSV keyed by path and modification time."""
     del mtime
     return read_csv_bytes(Path(file_path).read_bytes())
 
 
 @st.cache_data
 def load_csv_from_bytes(raw_bytes: bytes) -> pd.DataFrame:
-    """Load and cache an uploaded CSV payload."""
     return read_csv_bytes(raw_bytes)
 
 
@@ -91,7 +116,6 @@ def find_column(
     exact_names: set[str],
     keyword_groups: list[tuple[str, ...]] | None = None,
 ) -> str | None:
-    """Locate a column by normalized exact name or fallback keywords."""
     norm_map = {col.strip().lower(): col for col in columns}
     for target in exact_names:
         if target in norm_map:
@@ -107,7 +131,6 @@ def find_column(
 
 
 def is_likert_series(series: pd.Series) -> bool:
-    """Identify columns containing 1-5 numeric or Indonesian Likert labels."""
     non_null = series.dropna()
     if non_null.empty:
         return False
@@ -128,7 +151,6 @@ def is_likert_series(series: pd.Series) -> bool:
 
 
 def parse_likert_series(series: pd.Series) -> pd.Series:
-    """Convert mixed Likert text and numeric responses to float scores (1-5)."""
     numeric = pd.to_numeric(series, errors="coerce")
     mapped = series.astype(str).str.strip().str.lower().map(LIKERT_MAP)
     combined = numeric.combine_first(mapped).clip(lower=1.0, upper=5.0)
@@ -136,7 +158,6 @@ def parse_likert_series(series: pd.Series) -> pd.Series:
 
 
 def categorize_age(value: object) -> str:
-    """Group numeric ages and text age ranges into standard age brackets."""
     if pd.isna(value):
         return "Lainnya"
 
@@ -154,7 +175,7 @@ def categorize_age(value: object) -> str:
             return "Dewasa (30-39)"
         if num <= 59:
             return "Dewasa Akhir (40-59)"
-        return "Lansia (≥60)"
+        return "Lansia (\u226560)"
 
     norm = " ".join(text.lower().split()).replace(" - ", "-")
     if "<20" in norm or "< 20" in norm:
@@ -165,13 +186,12 @@ def categorize_age(value: object) -> str:
         return "Dewasa (30-39)"
     if "40-59" in norm:
         return "Dewasa Akhir (40-59)"
-    if "≥60" in norm or "≥ 60" in norm or ">=60" in norm or ">= 60" in norm or "60" in norm:
-        return "Lansia (≥60)"
+    if "\u226560" in norm or "\u2265 60" in norm or ">=60" in norm or ">= 60" in norm or "60" in norm:
+        return "Lansia (\u226560)"
     return "Lainnya"
 
 
 def prepare_data(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, list[str], dict[str, str | None]]:
-    """Clean column headers, drop PII columns, and extract TAM Likert columns."""
     df = raw_df.copy()
     df.columns = df.columns.astype(str).str.strip()
 
@@ -183,6 +203,11 @@ def prepare_data(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, list[str], dict[st
     meta = {
         "usia": find_column(all_cols, {"usia", "umur"}),
         "jenis_kelamin": find_column(all_cols, {"jenis kelamin", "gender"}),
+        "pernah_stroke": find_column(
+            all_cols,
+            set(),
+            keyword_groups=[("pernah", "mengalami", "stroke")],
+        ),
         "riwayat_keluarga": find_column(
             all_cols,
             {"apakah ada keluarga/kerabat dekat yang pernah atau sedang mengalami stroke?"},
@@ -209,6 +234,50 @@ def prepare_data(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, list[str], dict[st
     return df, q_cols, meta
 
 
+def classify_construct(col_name: str) -> str:
+    lower = col_name.lower()
+    for construct, keywords in TAM_CONSTRUCTS.items():
+        if any(kw in lower for kw in keywords):
+            return construct
+    return "Lainnya"
+
+
+def interpret_score(score: float) -> tuple[str, str]:
+    if score >= 4.2:
+        return "Sangat Tinggi", "success"
+    if score >= 3.4:
+        return "Tinggi", "success"
+    if score >= 2.6:
+        return "Sedang", "warning"
+    if score >= 1.8:
+        return "Rendah", "error"
+    return "Sangat Rendah", "error"
+
+
+def run_clustering(df: pd.DataFrame, q_cols: list[str]) -> pd.DataFrame | None:
+    if len(df) < 3:
+        return None
+
+    scaled_features = StandardScaler().fit_transform(df[q_cols].values)
+    n_distinct = len(np.unique(scaled_features, axis=0))
+    if n_distinct < 3:
+        return None
+
+    kmeans = KMeans(n_clusters=3, random_state=42, n_init=10)
+    clustered = df.copy()
+    clustered["Cluster"] = kmeans.fit_predict(scaled_features)
+
+    cluster_means = clustered.groupby("Cluster")[q_cols].mean().mean(axis=1)
+    sorted_clusters = list(cluster_means.sort_values().index)
+    labels = {
+        sorted_clusters[0]: "Klaster Ragu-ragu",
+        sorted_clusters[1]: "Klaster Netral",
+        sorted_clusters[2]: "Klaster Antusias",
+    }
+    clustered["Profil Pengguna"] = clustered["Cluster"].map(labels)
+    return clustered
+
+
 def render_demografi_tab(df: pd.DataFrame, meta: dict[str, str | None]) -> None:
     st.header("Demografi Responden")
     col1, col2 = st.columns(2)
@@ -221,20 +290,15 @@ def render_demografi_tab(df: pd.DataFrame, meta: dict[str, str | None]) -> None:
                 title="Distribusi Usia",
                 category_orders={"Kelompok Usia": AGE_ORDER},
             )
-            st.plotly_chart(fig_usia, width="stretch")
+            st.plotly_chart(fig_usia, use_container_width=True)
         else:
             st.info("Kolom Usia tidak ditemukan pada CSV.")
 
     with col2:
         jk_col = meta["jenis_kelamin"]
         if jk_col:
-            fig_jk = px.histogram(
-                df,
-                x=jk_col,
-                color=jk_col,
-                title="Jenis Kelamin",
-            )
-            st.plotly_chart(fig_jk, width="stretch")
+            fig_jk = px.histogram(df, x=jk_col, color=jk_col, title="Jenis Kelamin")
+            st.plotly_chart(fig_jk, use_container_width=True)
         else:
             st.info("Kolom Jenis Kelamin tidak ditemukan pada CSV.")
 
@@ -242,24 +306,16 @@ def render_demografi_tab(df: pd.DataFrame, meta: dict[str, str | None]) -> None:
     with col3:
         stroke_col = meta["riwayat_keluarga"]
         if stroke_col:
-            fig_stroke = px.pie(
-                df,
-                names=stroke_col,
-                title="Riwayat Keluarga Terkait Stroke",
-            )
-            st.plotly_chart(fig_stroke, width="stretch")
+            fig_stroke = px.pie(df, names=stroke_col, title="Riwayat Keluarga Terkait Stroke")
+            st.plotly_chart(fig_stroke, use_container_width=True)
         else:
             st.info("Kolom Riwayat Keluarga Terkait Stroke tidak ditemukan pada CSV.")
 
     with col4:
         robot_col = meta["pengalaman_robot"]
         if robot_col:
-            fig_robot = px.pie(
-                df,
-                names=robot_col,
-                title="Pengalaman Melihat/Menggunakan Alat Robotik",
-            )
-            st.plotly_chart(fig_robot, width="stretch")
+            fig_robot = px.pie(df, names=robot_col, title="Pengalaman Melihat/Menggunakan Alat Robotik")
+            st.plotly_chart(fig_robot, use_container_width=True)
 
 
 def render_tam_tab(df: pd.DataFrame, q_cols: list[str]) -> None:
@@ -289,48 +345,30 @@ def render_tam_tab(df: pd.DataFrame, q_cols: list[str]) -> None:
         yaxis_title="Pernyataan",
         yaxis={"categoryorder": "array", "categoryarray": list(reversed(mean_scores["Pertanyaan Pendek"]))},
     )
-    st.plotly_chart(fig_tam, width="stretch")
+    st.plotly_chart(fig_tam, use_container_width=True)
 
     with st.expander("Lihat tabel skor lengkap"):
         st.dataframe(
             mean_scores[["Pertanyaan", "Rata-rata Skor"]].round(2),
-            width="stretch",
+            use_container_width=True,
             hide_index=True,
         )
 
 
-def render_clustering_tab(df: pd.DataFrame, q_cols: list[str]) -> None:
+def render_clustering_tab(df: pd.DataFrame, q_cols: list[str], clustered: pd.DataFrame | None) -> None:
     st.header("Data Mining: Segmentasi Pengguna (K-Means Clustering)")
     st.markdown("Mengelompokkan responden berdasarkan pola jawaban kuesioner mereka.")
 
-    if len(df) < 3:
-        st.info("Minimal diperlukan 3 responden untuk menjalankan K-Means Clustering.")
+    if clustered is None:
+        st.info(
+            "Minimal diperlukan 3 responden dengan variasi jawaban yang cukup "
+            "untuk menjalankan K-Means Clustering (3 klaster)."
+        )
         return
-
-    scaled_features = StandardScaler().fit_transform(df[q_cols].values)
-    n_distinct = len(np.unique(scaled_features, axis=0))
-    if n_distinct < 2:
-        st.info("Jawaban responden terlalu seragam untuk dibagi ke dalam klaster.")
-        return
-
-    n_clusters = min(3, n_distinct)
-    kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
-    clustered = df.copy()
-    clustered["Cluster"] = kmeans.fit_predict(scaled_features)
-
-    cluster_means = clustered.groupby("Cluster")[q_cols].mean().mean(axis=1)
-    sorted_clusters = list(cluster_means.sort_values().index)
-    label_pool = (
-        ["Klaster Ragu-ragu", "Klaster Antusias"]
-        if n_clusters == 2
-        else ["Klaster Ragu-ragu", "Klaster Netral", "Klaster Antusias"]
-    )
-    labels = dict(zip(sorted_clusters, label_pool))
-    clustered["Profil Pengguna"] = clustered["Cluster"].map(labels)
 
     summary_counts = clustered["Profil Pengguna"].value_counts().reset_index()
     summary_counts.columns = ["Profil Pengguna", "Jumlah Responden"]
-    st.dataframe(summary_counts, width="stretch", hide_index=True)
+    st.dataframe(summary_counts, use_container_width=True, hide_index=True)
 
     if len(q_cols) >= 2:
         default_y_idx = len(q_cols) - 2 if len(q_cols) >= 3 else len(q_cols) - 1
@@ -360,11 +398,167 @@ def render_clustering_tab(df: pd.DataFrame, q_cols: list[str]) -> None:
             range_x=[0.7, 5.3],
             range_y=[0.7, 5.3],
         )
-        st.plotly_chart(fig_cluster, width="stretch")
+        st.plotly_chart(fig_cluster, use_container_width=True)
 
     st.subheader("Karakteristik Tiap Klaster (Rata-rata Skor)")
     cluster_profile = clustered.groupby("Profil Pengguna")[q_cols].mean().T.round(2)
-    st.dataframe(cluster_profile, width="stretch")
+    st.dataframe(cluster_profile, use_container_width=True)
+
+
+def render_kesimpulan_tab(
+    df: pd.DataFrame,
+    q_cols: list[str],
+    meta: dict[str, str | None],
+    clustered: pd.DataFrame | None,
+) -> None:
+    st.header("Kesimpulan Analisis")
+
+    overall_mean = df[q_cols].mean().mean()
+    level, level_type = interpret_score(overall_mean)
+
+    st.subheader("1. Tingkat Penerimaan Keseluruhan")
+    kol1, kol2 = st.columns([1, 2])
+    with kol1:
+        st.metric("Skor TAM Keseluruhan", f"{overall_mean:.2f} / 5.00")
+    with kol2:
+        if level_type == "success":
+            st.success(f"Tingkat penerimaan: **{level}**")
+        elif level_type == "warning":
+            st.warning(f"Tingkat penerimaan: **{level}**")
+        else:
+            st.error(f"Tingkat penerimaan: **{level}**")
+
+    st.markdown(
+        f"Dari **{len(df)} responden** dan **{len(q_cols)} item pernyataan** kuesioner TAM, "
+        f"rata-rata skor keseluruhan sebesar **{overall_mean:.2f}** menunjukkan bahwa tingkat "
+        f"penerimaan teknologi PICOBOT berada pada kategori **{level}**."
+    )
+
+    st.subheader("2. Analisis Per Konstruk TAM")
+    construct_data = []
+    for construct, keywords in TAM_CONSTRUCTS.items():
+        matched_cols = [
+            col for col in q_cols
+            if any(kw in col.lower() for kw in keywords)
+        ]
+        if matched_cols:
+            mean_val = df[matched_cols].mean().mean()
+            lvl, _ = interpret_score(mean_val)
+            construct_data.append({
+                "Konstruk TAM": construct,
+                "Jumlah Item": len(matched_cols),
+                "Rata-rata Skor": round(mean_val, 2),
+                "Kategori": lvl,
+            })
+
+    unmatched = [col for col in q_cols if classify_construct(col) == "Lainnya"]
+    if unmatched:
+        mean_val = df[unmatched].mean().mean()
+        lvl, _ = interpret_score(mean_val)
+        construct_data.append({
+            "Konstruk TAM": "Item Lainnya",
+            "Jumlah Item": len(unmatched),
+            "Rata-rata Skor": round(mean_val, 2),
+            "Kategori": lvl,
+        })
+
+    if construct_data:
+        construct_df = pd.DataFrame(construct_data)
+        st.dataframe(construct_df, use_container_width=True, hide_index=True)
+
+        fig_construct = px.bar(
+            construct_df,
+            x="Rata-rata Skor",
+            y="Konstruk TAM",
+            orientation="h",
+            color="Rata-rata Skor",
+            color_continuous_scale="Blues",
+            range_x=[1, 5],
+            title="Perbandingan Skor Antar Konstruk TAM",
+        )
+        fig_construct.update_layout(height=max(300, len(construct_data) * 55))
+        st.plotly_chart(fig_construct, use_container_width=True)
+
+        if construct_data:
+            sorted_constructs = sorted(construct_data, key=lambda x: x["Rata-rata Skor"], reverse=True)
+            top = sorted_constructs[0]
+            bottom = sorted_constructs[-1]
+            st.markdown(
+                f"Konstruk dengan skor tertinggi adalah **{top['Konstruk TAM']}** "
+                f"({top['Rata-rata Skor']:.2f}), sedangkan skor terendah pada "
+                f"**{bottom['Konstruk TAM']}** ({bottom['Rata-rata Skor']:.2f})."
+            )
+
+    st.subheader("3. Hasil Segmentasi K-Means (3 Klaster)")
+    if clustered is not None:
+        profile_counts = clustered["Profil Pengguna"].value_counts()
+        total = len(clustered)
+        dominant = profile_counts.idxmax()
+        dominant_pct = profile_counts.max() / total * 100
+
+        for profil in ["Klaster Antusias", "Klaster Netral", "Klaster Ragu-ragu"]:
+            if profil in profile_counts.index:
+                count = profile_counts[profil]
+                pct = count / total * 100
+                profil_mean = clustered[clustered["Profil Pengguna"] == profil][q_cols].mean().mean()
+                st.markdown(
+                    f"- **{profil}**: {count} responden ({pct:.1f}%), "
+                    f"rata-rata skor {profil_mean:.2f}"
+                )
+
+        st.markdown(
+            f"\nSegmen dominan adalah **{dominant}** dengan **{dominant_pct:.1f}%** dari total responden. "
+            f"{'Mayoritas responden menunjukkan sikap positif terhadap PICOBOT.' if 'Antusias' in dominant else ''}"
+            f"{'Mayoritas responden masih bersikap netral, menandakan perlunya edukasi lebih lanjut.' if 'Netral' in dominant else ''}"
+            f"{'Mayoritas responden masih ragu, menandakan perlunya strategi peningkatan kepercayaan.' if 'Ragu' in dominant else ''}"
+        )
+    else:
+        st.info("Data tidak cukup untuk menjalankan K-Means Clustering (3 klaster).")
+
+    st.subheader("4. Temuan Demografis")
+    findings = []
+    if "Kelompok Usia" in df.columns:
+        dominant_age = df["Kelompok Usia"].value_counts().idxmax()
+        dominant_age_pct = df["Kelompok Usia"].value_counts().max() / len(df) * 100
+        findings.append(
+            f"Kelompok usia terbanyak: **{dominant_age}** ({dominant_age_pct:.1f}%)"
+        )
+
+    jk_col = meta["jenis_kelamin"]
+    if jk_col and jk_col in df.columns:
+        dominant_gender = df[jk_col].value_counts().idxmax()
+        dominant_gender_pct = df[jk_col].value_counts().max() / len(df) * 100
+        findings.append(
+            f"Jenis kelamin terbanyak: **{dominant_gender}** ({dominant_gender_pct:.1f}%)"
+        )
+
+    stroke_col = meta["riwayat_keluarga"]
+    if stroke_col and stroke_col in df.columns:
+        ya_count = df[stroke_col].astype(str).str.strip().str.lower().isin(["ya", "yes"]).sum()
+        ya_pct = ya_count / len(df) * 100
+        findings.append(
+            f"Responden dengan riwayat keluarga stroke: **{ya_count}** orang ({ya_pct:.1f}%)"
+        )
+
+    if findings:
+        for f in findings:
+            st.markdown(f"- {f}")
+    else:
+        st.info("Data demografis tidak tersedia pada CSV ini.")
+
+    st.subheader("5. Rekomendasi")
+    if overall_mean >= 3.4:
+        st.markdown(
+            "- Tingkat penerimaan yang **tinggi** menunjukkan PICOBOT dinilai positif oleh responden.\n"
+            "- Lanjutkan sosialisasi kepada kelompok usia dan segmen yang belum terjangkau.\n"
+            "- Perkuat aspek konstruk dengan skor terendah untuk meningkatkan penerimaan secara merata."
+        )
+    else:
+        st.markdown(
+            "- Tingkat penerimaan yang **belum optimal** menandakan perlunya peningkatan pemahaman responden.\n"
+            "- Fokuskan edukasi pada konstruk TAM dengan skor terendah.\n"
+            "- Lakukan demo langsung kepada kelompok responden yang masih ragu untuk meningkatkan perceived usefulness."
+        )
 
 
 def main() -> None:
@@ -409,9 +603,12 @@ def main() -> None:
     df, q_cols, meta = prepare_data(raw_df)
     if not q_cols:
         st.error(
-            "Tidak ditemukan kolom pertanyaan skala Likert (1-5 atau Sangat Tidak Setuju - Sangat Setuju) pada CSV ini."
+            "Tidak ditemukan kolom pertanyaan skala Likert (1-5 atau Sangat Tidak Setuju "
+            "sampai Sangat Setuju) pada CSV ini."
         )
         return
+
+    clustered = run_clustering(df, q_cols)
 
     st.caption(f"{source_label} | {len(df)} responden | {len(q_cols)} item pertanyaan TAM")
 
@@ -420,13 +617,20 @@ def main() -> None:
     m2.metric("Jumlah Item Pernyataan", f"{len(q_cols)}")
     m3.metric("Rata-rata Skor TAM", f"{df[q_cols].mean().mean():.2f} / 5.00")
 
-    tab1, tab2, tab3 = st.tabs(["Demografi", "Analisis TAM", "Data Mining (K-Means)"])
+    tab1, tab2, tab3, tab4 = st.tabs([
+        "Demografi",
+        "Analisis TAM",
+        "Data Mining (K-Means)",
+        "Kesimpulan",
+    ])
     with tab1:
         render_demografi_tab(df, meta)
     with tab2:
         render_tam_tab(df, q_cols)
     with tab3:
-        render_clustering_tab(df, q_cols)
+        render_clustering_tab(df, q_cols, clustered)
+    with tab4:
+        render_kesimpulan_tab(df, q_cols, meta, clustered)
 
 
 if __name__ == "__main__":
