@@ -301,7 +301,10 @@ CATEGORY_COLORS = [TEAL, AMBER, ROSE, "#5B7DB1", "#8A6FA8", "#9AA5A5"]
 CSS = f"""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-html, body, [class*="st-"], .stMarkdown, button {{ font-family: {FONT}; }}
+.stApp, .stApp p, .stApp label, .stApp li, .stApp h1, .stApp h2, .stApp h3, .stApp h4,
+.stApp button, .stApp input, .stApp textarea {{ font-family: {FONT}; }}
+.stApp [data-testid="stIconMaterial"], .stApp [class*="material-symbols"] {{
+  font-family: "Material Symbols Rounded", "Material Symbols Outlined" !important; }}
 .block-container {{ padding-top: 1.6rem; max-width: 1280px; }}
 footer {{ visibility: hidden; }}
 .hero {{ background: linear-gradient(120deg, {INK} 0%, #1B4F57 100%); color: #fff;
@@ -322,6 +325,9 @@ footer {{ visibility: hidden; }}
 .stTabs [data-baseweb="tab"] {{ height: 44px; padding: 0 18px; border-radius: 10px 10px 0 0; font-weight: 600; }}
 .stTabs [aria-selected="true"] {{ color: {TEAL}; }}
 section[data-testid="stSidebar"] {{ background: #F1F6F6; }}
+section[data-testid="stSidebar"] > div {{ overflow-x: hidden; }}
+section[data-testid="stSidebar"] [data-testid="stFileUploader"] section {{ padding: 12px; }}
+section[data-testid="stSidebar"] h3 {{ font-size: 1.05rem; font-weight: 700; margin-top: 0.4rem; }}
 @media (max-width: 640px) {{ .hero {{ padding: 20px; }} .hero h1 {{ font-size: 1.45rem; }} }}
 </style>
 """
@@ -571,7 +577,8 @@ def render_kesimpulan_tab(df: pd.DataFrame, q_cols: list[str], meta: dict[str, s
                               dict(range=[3.4, 5], color="#C5E3E3")]),
             title=dict(text=f"Tingkat penerimaan: {level}", font=dict(size=16)),
         ))
-        st.plotly_chart(style_fig(gauge, 300), width="stretch")
+        gauge.update_layout(margin=dict(l=20, r=20, t=90, b=10))
+        st.plotly_chart(style_fig(gauge, 320), width="stretch")
     with t:
         st.markdown(
             f'<div class="insight">Dari <b>{len(df)} responden</b> dan <b>{len(q_cols)} item</b> kuesioner TAM, '
@@ -683,17 +690,22 @@ def main() -> None:
         st.markdown("### Filter tampilan")
         st.caption("Filter hanya mengubah isi grafik. Klaster K-Means tetap dihitung dari seluruh responden.")
         mask = pd.Series(True, index=base.index)
+
+        def pick(label: str, options: list[str], fmt=lambda x: x) -> list[str]:
+            chosen = st.pills(label, options, selection_mode="multi", format_func=fmt, key=f"f_{label}")
+            return list(chosen) if chosen else list(options)
+
+        st.caption("Tidak memilih apa pun berarti semua ditampilkan.")
         if "Kelompok Usia" in base.columns:
             opts = [a for a in AGE_ORDER if a in set(base["Kelompok Usia"])]
-            sel = st.multiselect("Kelompok usia", opts, default=opts)
-            mask &= base["Kelompok Usia"].isin(sel)
+            mask &= base["Kelompok Usia"].isin(pick("Kelompok usia", opts))
         if meta["jenis_kelamin"]:
             opts = sorted(base[meta["jenis_kelamin"]].dropna().astype(str).unique())
-            sel = st.multiselect("Jenis kelamin", opts, default=opts)
-            mask &= base[meta["jenis_kelamin"]].astype(str).isin(sel)
+            mask &= base[meta["jenis_kelamin"]].astype(str).isin(pick("Jenis kelamin", opts))
         if clustered is not None:
-            sel = st.multiselect("Profil pengguna", CLUSTER_ORDER, default=CLUSTER_ORDER)
-            mask &= base["Profil Pengguna"].isin(sel)
+            mask &= base["Profil Pengguna"].isin(
+                pick("Profil pengguna", CLUSTER_ORDER, lambda x: x.replace("Klaster ", ""))
+            )
         st.divider()
         st.caption("Metode: CRISP-DM, TAM, K-Means (3 klaster).")
 
